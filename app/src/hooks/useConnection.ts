@@ -27,6 +27,14 @@ export function defaultWsUrl(): string {
   return 'ws://pockethid.local/ws';
 }
 
+export function savedWsUrl(): string {
+  try {
+    return localStorage.getItem(URL_KEY) ?? defaultWsUrl();
+  } catch {
+    return defaultWsUrl();
+  }
+}
+
 export function getEspHttpBase(wsUrl?: string): string | null {
   if (isServedByEsp()) return '';
   if (!wsUrl) return null;
@@ -141,7 +149,7 @@ export function useConnection() {
     // Transparent auto-connect when the PWA is served directly from the ESP32
     if (!autoTriedRef.current && transport === 'ws' && isServedByEsp()) {
       autoTriedRef.current = true;
-      const savedUrl = localStorage.getItem(URL_KEY) ?? defaultWsUrl();
+      const savedUrl = savedWsUrl();
       const savedToken = localStorage.getItem(TOKEN_KEY) ?? '';
       conn.connect(savedUrl, savedToken);
     }

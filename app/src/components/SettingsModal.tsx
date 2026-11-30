@@ -1,10 +1,9 @@
 import { useEffect, useRef } from 'react';
 import type { DeviceInfo } from '../protocol/messages';
 import {
-  defaultWsUrl,
   getEspHttpBase,
   isServedByEsp,
-  URL_KEY,
+  savedWsUrl,
   type Transport,
 } from '../hooks/useConnection';
 import type { Prefs } from '../hooks/usePrefs';
@@ -44,7 +43,7 @@ export function SettingsModal({
   const espBase = servedByEsp
     ? ''
     : transport === 'ws'
-      ? getEspHttpBase(localStorage.getItem(URL_KEY) ?? defaultWsUrl())
+      ? getEspHttpBase(savedWsUrl())
       : null;
   const externalLinkProps = servedByEsp ? {} : { target: '_blank', rel: 'noopener noreferrer' };
 

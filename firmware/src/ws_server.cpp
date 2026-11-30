@@ -62,13 +62,6 @@ static void broadcast_ws(const char* json) {
   s_ws.textAll(json);
 }
 
-static String extract_http_token(AsyncWebServerRequest* req) {
-  if (req->hasHeader("X-MK-Token")) return req->header("X-MK-Token");
-  if (req->hasParam("token", true)) return req->getParam("token", true)->value();
-  if (req->hasParam("token")) return req->getParam("token")->value();
-  return "";
-}
-
 // ---------------------------------------------------------------------------
 // Per-client table (thread-safe between async_tcp and loopTask)
 // ---------------------------------------------------------------------------
@@ -290,7 +283,7 @@ static void on_update_upload(AsyncWebServerRequest* req, const String& filename,
       return;
     }
 
-    const String token = extract_http_token(req);
+    const String token = wifi_extract_http_token(req);
     if (!mk_token_valid(token.c_str())) {
       Serial.println("[ota] upload rejected: invalid token");
       s_otaAuthed.store(false, std::memory_order_relaxed);
@@ -333,38 +326,8 @@ static void on_update_upload(AsyncWebServerRequest* req, const String& filename,
 }
 
 static String build_ota_html(bool hasPwa) {
-  String html =
-    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>PocketHID — OTA Update</title>"
-    "<style>"
-    "*{box-sizing:border-box}"
-    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
-    "max-width:440px;margin:0 auto;padding:20px 16px 32px;line-height:1.4}"
-    "h1{margin:0 0 6px;font-size:1.35rem}"
-    ".nav{display:flex;gap:6px;margin-bottom:18px;padding:4px;border-radius:12px;"
-    "background:#141821;border:1px solid #232a39}"
-    ".nav a{flex:1;text-align:center;padding:9px 8px;border-radius:9px;"
-    "text-decoration:none;color:#8b95a8;font-size:.86rem;font-weight:600}"
-    ".nav a.cur{background:#1c2230;color:#eef1f7}"
-    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
-    ".m{color:#8b95a8;font-size:.86rem;margin:0 0 12px}"
-    "label{display:block;font-size:.86rem;color:#8b95a8;margin:10px 0 6px}"
-    "input[type=password],input[type=file]{width:100%;padding:12px;border-radius:10px;"
-    "border:1px solid #2e374a;background:#0b0d11;color:#eef1f7;font-size:.95rem}"
-    "button{display:block;width:100%;padding:13px 16px;margin-top:14px;border:none;"
-    "border-radius:10px;background:#3b82f6;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}"
-    "</style></head><body>"
-    "<nav class='nav'>";
-  if (hasPwa) {
-    html += "<a href='/'>Web Remote</a>";
-    html += "<a href='/portal'>WiFi Setup</a>";
-  } else {
-    html += "<a href='/'>WiFi Setup</a>";
-  }
+  String html = wifi_page_head("PocketHID — OTA Update", hasPwa, "update");
   html +=
-    "<a class='cur' href='/update'>OTA Update</a>"
-    "</nav>"
     "<div class='card'>"
     "<h1>Firmware Update</h1>"
     "<p class='m'>Upload a compiled firmware binary (.bin) to update PocketHID over WiFi.</p>"
@@ -430,7 +393,7 @@ void ws_server_begin(uint16_t port) {
   server.on(
     "/update", HTTP_POST,
     [](AsyncWebServerRequest* req) {
-      const String token = extract_http_token(req);
+      const String token = wifi_extract_http_token(req);
       const bool authed = mk_token_valid(token.c_str());
       const bool hadUpload = s_otaUploadReceived.exchange(false, std::memory_order_acq_rel);
 
