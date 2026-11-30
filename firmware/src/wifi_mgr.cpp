@@ -188,45 +188,93 @@ static String extract_portal_token(AsyncWebServerRequest* req) {
 // Portal: config page + captive portal probes + diagnostics
 // ---------------------------------------------------------------------------
 
-static String build_portal_html() {
+static String build_portal_html(bool hasPwa) {
   String html =
     "<!doctype html><html lang='en'><head>"
     "<meta charset='utf-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>PocketHID — WiFi Setup</title>"
     "<style>"
-    "body{font-family:system-ui,sans-serif;background:#101216;color:#e6e8ec;"
-    "max-width:420px;margin:0 auto;padding:24px}"
-    "input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;"
-    "border:1px solid #333a45;background:#1a1d23;color:#e6e8ec;font-size:1rem}"
-    "button{width:100%;padding:14px;margin-top:14px;border:none;border-radius:10px;"
-    "background:#4a90d9;color:#fff;font-size:1rem;font-weight:600}"
-    ".m{color:#8b909b;font-size:.85rem}"
+    "*{box-sizing:border-box}"
+    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+    "max-width:440px;margin:0 auto;padding:20px 16px 32px;line-height:1.4}"
+    "h1{margin:0 0 6px;font-size:1.35rem}"
+    ".nav{display:flex;gap:6px;margin-bottom:18px;padding:4px;border-radius:12px;"
+    "background:#141821;border:1px solid #232a39}"
+    ".nav a{flex:1;text-align:center;padding:9px 8px;border-radius:9px;"
+    "text-decoration:none;color:#8b95a8;font-size:.86rem;font-weight:600}"
+    ".nav a.cur{background:#1c2230;color:#eef1f7}"
+    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px;margin-bottom:14px}"
+    ".card h2{margin:0 0 6px;font-size:1.05rem}"
+    ".m{color:#8b95a8;font-size:.86rem;margin:0 0 12px}"
+    "label{display:block;font-size:.86rem;color:#8b95a8;margin:10px 0 6px}"
+    "input{width:100%;padding:12px;border-radius:10px;"
+    "border:1px solid #2e374a;background:#0b0d11;color:#eef1f7;font-size:1rem}"
+    "button,.btn{display:block;width:100%;padding:13px 16px;margin-top:14px;border:none;"
+    "border-radius:10px;background:#3b82f6;color:#fff;font-size:.95rem;font-weight:600;"
+    "text-align:center;text-decoration:none;cursor:pointer}"
+    ".btn.sec{background:#202736;border:1px solid #2e374a;color:#eef1f7;margin-top:10px}"
     "</style></head><body>"
-    "<h1>PocketHID</h1>"
-    "<p class='m'>WiFi Setup: credentials are stored on the device (NVS).</p>"
-    "<form method='POST' action='/save'>"
-    "<p>SSID<br><input name='ssid' maxlength='32' autocomplete='off' required></p>"
-    "<p>Password<br><input name='pass' type='password' maxlength='63'></p>";
-  if (mk_token_enabled()) {
-    html += "<p>Token<br><input name='token' type='password' required></p>";
+    "<nav class='nav'>";
+  if (hasPwa) {
+    html += "<a href='/'>Web Remote</a>";
+    html += "<a class='cur' href='/portal'>WiFi Setup</a>";
+  } else {
+    html += "<a class='cur' href='/'>WiFi Setup</a>";
   }
-  html += "<button>Save and reboot</button></form></body></html>";
+  html +=
+    "<a href='/update'>OTA Update</a>"
+    "</nav>";
+  if (hasPwa) {
+    html +=
+      "<div class='card'>"
+      "<h2>Control via Access Point</h2>"
+      "<p class='m'>Use trackpad, keyboard, remote, and macros directly over this hotspot without configuring home WiFi.</p>"
+      "<a class='btn' href='/'>Open Web Remote</a>"
+      "</div>";
+  }
+  html +=
+    "<div class='card'>"
+    "<h1>WiFi Setup</h1>"
+    "<p class='m'>Connect PocketHID to your home WiFi. Credentials are stored on the device (NVS).</p>"
+    "<form method='POST' action='/save'>"
+    "<label>SSID</label><input name='ssid' maxlength='32' autocomplete='off' required>"
+    "<label>Password</label><input name='pass' type='password' maxlength='63'>";
+  if (mk_token_enabled()) {
+    html += "<label>Token</label><input name='token' type='password' required>";
+  }
+  html +=
+    "<button type='submit'>Save and reboot</button>"
+    "</form></div>"
+    "</body></html>";
   return html;
 }
 
 static const char SAVED_HTML[] =
   "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
   "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-  "<title>PocketHID</title></head>"
-  "<body style='font-family:system-ui;padding:24px'>"
-  "<p>Credentials saved. The device will reboot shortly…</p>"
-  "</body></html>";
+  "<title>PocketHID — Saved</title>"
+  "<style>"
+  "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+  "max-width:440px;margin:0 auto;padding:24px 16px;line-height:1.45}"
+  ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
+  ".m{color:#8b95a8;font-size:.9rem}"
+  "a.btn{display:block;margin-top:14px;padding:13px 16px;border-radius:10px;"
+  "background:#3b82f6;color:#fff;font-weight:600;text-align:center;text-decoration:none}"
+  "</style></head><body>"
+  "<div class='card'>"
+  "<h1 style='margin:0 0 8px;font-size:1.25rem'>Credentials saved</h1>"
+  "<p class='m'>The device is rebooting and connecting to your WiFi network. "
+  "Once connected, open the Web Remote at <strong>http://pockethid.local/</strong>.</p>"
+  "<a class='btn' href='http://pockethid.local/'>Open http://pockethid.local/</a>"
+  "</div></body></html>";
 
 void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
+  const bool hasPwa = strcmp(portalBase, "/") != 0;
+
   // Configuration page ("/" without PWA, "/portal" when PWA is mounted)
-  server.on(portalBase, HTTP_GET, [](AsyncWebServerRequest* req) {
-    req->send(200, "text/html", build_portal_html());
+  server.on(portalBase, HTTP_GET, [hasPwa](AsyncWebServerRequest* req) {
+    req->send(200, "text/html", build_portal_html(hasPwa));
   });
 
   server.on("/save", HTTP_POST, [](AsyncWebServerRequest* req) {

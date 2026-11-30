@@ -4,7 +4,7 @@
 // - static assets (js/css/svg/png): stale-while-revalidate
 // Note: keeps the app launchable even when the ESP32 is unreachable (e.g. for BLE).
 
-const CACHE = 'mk-pwa-v3';
+const CACHE = 'mk-pwa-v4';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html'])));
@@ -21,7 +21,13 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+
+  // Never intercept or cache ESP32 firmware routes (/portal, /update, diagnostics, WS)
+  if (/^\/(portal|update|status|wifi-info|save|ws)(\/|$)/.test(url.pathname)) {
+    return;
+  }
 
   if (req.mode === 'navigate') {
     event.respondWith(

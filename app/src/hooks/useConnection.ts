@@ -27,6 +27,21 @@ export function defaultWsUrl(): string {
   return 'ws://pockethid.local/ws';
 }
 
+export function getEspHttpBase(wsUrl?: string): string | null {
+  if (isServedByEsp()) return '';
+  if (!wsUrl) return null;
+  try {
+    const u = new URL(wsUrl.trim());
+    if (u.protocol === 'ws:' || u.protocol === 'wss:') {
+      const proto = u.protocol === 'wss:' ? 'https:' : 'http:';
+      return `${proto}//${u.host}`;
+    }
+  } catch {
+    // invalid URL
+  }
+  return null;
+}
+
 export function currentTransport(): Transport {
   try {
     if (isDebugMode()) return 'demo';

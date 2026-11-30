@@ -331,23 +331,51 @@ static void on_update_upload(AsyncWebServerRequest* req, const String& filename,
   }
 }
 
-static String build_ota_html() {
+static String build_ota_html(bool hasPwa) {
   String html =
     "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>PocketHID OTA</title></head>"
-    "<body style='font-family:system-ui;padding:24px;max-width:420px;margin:0 auto'>"
+    "<title>PocketHID — OTA Update</title>"
+    "<style>"
+    "*{box-sizing:border-box}"
+    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+    "max-width:440px;margin:0 auto;padding:20px 16px 32px;line-height:1.4}"
+    "h1{margin:0 0 6px;font-size:1.35rem}"
+    ".nav{display:flex;gap:6px;margin-bottom:18px;padding:4px;border-radius:12px;"
+    "background:#141821;border:1px solid #232a39}"
+    ".nav a{flex:1;text-align:center;padding:9px 8px;border-radius:9px;"
+    "text-decoration:none;color:#8b95a8;font-size:.86rem;font-weight:600}"
+    ".nav a.cur{background:#1c2230;color:#eef1f7}"
+    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
+    ".m{color:#8b95a8;font-size:.86rem;margin:0 0 12px}"
+    "label{display:block;font-size:.86rem;color:#8b95a8;margin:10px 0 6px}"
+    "input[type=password],input[type=file]{width:100%;padding:12px;border-radius:10px;"
+    "border:1px solid #2e374a;background:#0b0d11;color:#eef1f7;font-size:.95rem}"
+    "button{display:block;width:100%;padding:13px 16px;margin-top:14px;border:none;"
+    "border-radius:10px;background:#3b82f6;color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}"
+    "</style></head><body>"
+    "<nav class='nav'>";
+  if (hasPwa) {
+    html += "<a href='/'>Web Remote</a>";
+    html += "<a href='/portal'>WiFi Setup</a>";
+  } else {
+    html += "<a href='/'>WiFi Setup</a>";
+  }
+  html +=
+    "<a class='cur' href='/update'>OTA Update</a>"
+    "</nav>"
+    "<div class='card'>"
     "<h1>Firmware Update</h1>"
+    "<p class='m'>Upload a compiled firmware binary (.bin) to update PocketHID over WiFi.</p>"
     "<form method='POST' action='/update' enctype='multipart/form-data'>";
   if (mk_token_enabled()) {
     // Token field BEFORE file so ESPAsyncWebServer exposes it to on_update_upload at index == 0.
-    html += "<p>Token<br><input type='password' name='token' required "
-            "style='width:100%;padding:8px;box-sizing:border-box'></p>";
+    html += "<label>Token</label><input type='password' name='token' required>";
   }
   html +=
-    "<p><input type='file' name='bin' accept='.bin' required></p>"
-    "<button style='display:block;margin-top:12px;padding:12px;width:100%'>Upload and reboot</button>"
-    "</form></body></html>";
+    "<label>Firmware file (.bin)</label><input type='file' name='bin' accept='.bin' required>"
+    "<button type='submit'>Upload and reboot</button>"
+    "</form></div></body></html>";
   return html;
 }
 
@@ -394,8 +422,8 @@ void ws_server_begin(uint16_t port) {
   });
 
   // OTA: minimal upload form + POST endpoint
-  server.on("/update", HTTP_GET, [](AsyncWebServerRequest* req) {
-    req->send(200, "text/html", build_ota_html());
+  server.on("/update", HTTP_GET, [fsOk](AsyncWebServerRequest* req) {
+    req->send(200, "text/html", build_ota_html(fsOk));
   });
 
   server.on(
