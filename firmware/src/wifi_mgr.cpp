@@ -90,7 +90,9 @@ void wifi_begin() {
   if (!s_nvsMux) {
     s_nvsMux = xSemaphoreCreateMutex();
   }
+#if MK_BOOT_BTN_PIN >= 0
   pinMode(MK_BOOT_BTN_PIN, INPUT_PULLUP);
+#endif
 
   Preferences prefs;
   prefs.begin(NS, true);
@@ -193,6 +195,7 @@ void wifi_loop() {
     ESP.restart();
   }
 
+#if MK_BOOT_BTN_PIN >= 0
   // Physical BOOT button (GPIO 0): hold 5s to clear stored auth token
   if (digitalRead(MK_BOOT_BTN_PIN) == LOW) {
     if (!s_bootWasLow) {
@@ -214,6 +217,18 @@ void wifi_loop() {
     s_bootWasLow = false;
     s_bootResetDone = false;
   }
+#endif
+}
+
+// Preferences::putString returns 0 for both "" success and write errors,
+// so verify empty writes via key presence and readback.
+static bool nvs_put_string_checked(Preferences& prefs, const char* key, const String& val) {
+  const size_t n = val.length();
+  if (n > 0) {
+    return prefs.putString(key, val) == n;
+  }
+  prefs.putString(key, "");
+  return prefs.isKey(key) && prefs.getString(key, "?") == "";
 }
 
 static bool wifi_save_credentials(const String& ssid, const String& pass) {
@@ -222,8 +237,8 @@ static bool wifi_save_credentials(const String& ssid, const String& pass) {
   Preferences prefs;
   bool ok = prefs.begin(NS, false);
   if (ok) {
-    ok = (prefs.putString("ssid", ssid) == ssid.length()) &&
-         (prefs.putString("pass", pass) == pass.length());
+    ok = nvs_put_string_checked(prefs, "ssid", ssid) &&
+         nvs_put_string_checked(prefs, "pass", pass);
     prefs.end();
   }
   xSemaphoreGive(s_nvsMux);
@@ -236,7 +251,7 @@ static bool wifi_save_token(const String& token) {
   Preferences prefs;
   bool ok = prefs.begin(NS, false);
   if (ok) {
-    ok = (prefs.putString("token", token) == token.length());
+    ok = nvs_put_string_checked(prefs, "token", token);
     prefs.end();
   }
   if (ok) {
@@ -246,24 +261,22 @@ static bool wifi_save_token(const String& token) {
   return ok;
 }
 
-static String extract_portal_token(AsyncWebServerRequest* req) {
+String wifi_extract_http_token(AsyncWebServerRequest* req) {
   if (req->hasHeader("X-MK-Token")) return req->header("X-MK-Token");
   if (req->hasParam("token", true)) return req->getParam("token", true)->value();
   if (req->hasParam("token")) return req->getParam("token")->value();
   return "";
 }
 
-// ---------------------------------------------------------------------------
-// Portal: config page + captive portal probes + diagnostics
-// ---------------------------------------------------------------------------
-
-static String build_portal_html(bool hasPwa) {
+String wifi_page_head(const char* title, bool hasPwa, const char* activeNav) {
   String html =
     "<!doctype html><html lang='en'><head>"
     "<meta charset='utf-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>PocketHID — WiFi Setup</title>"
-    "<style>"
+    "<title>";
+  html += title;
+  html +=
+    "</title><style>"
     "*{box-sizing:border-box}"
     "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
     "max-width:440px;margin:0 auto;padding:20px 16px 32px;line-height:1.4}"
@@ -278,21 +291,37 @@ static String build_portal_html(bool hasPwa) {
     ".m{color:#8b95a8;font-size:.86rem;margin:0 0 12px}"
     "label{display:block;font-size:.86rem;color:#8b95a8;margin:10px 0 6px}"
     "input{width:100%;padding:12px;border-radius:10px;"
-    "border:1px solid #2e374a;background:#0b0d11;color:#eef1f7;font-size:1rem}"
+    "border:1px solid #2e374a;background:#0b0d11;color:#eef1f7;font-size:.95rem}"
     "button,.btn{display:block;width:100%;padding:13px 16px;margin-top:14px;border:none;"
     "border-radius:10px;background:#3b82f6;color:#fff;font-size:.95rem;font-weight:600;"
     "text-align:center;text-decoration:none;cursor:pointer}"
-    "</style></head><body>"
-    "<nav class='nav'>";
-  if (hasPwa) {
-    html += "<a href='/'>Web Remote</a>";
-    html += "<a class='cur' href='/portal'>WiFi Setup</a>";
-  } else {
-    html += "<a class='cur' href='/'>WiFi Setup</a>";
+    "</style></head><body>";
+
+  if (activeNav) {
+    const bool isPortal = strcmp(activeNav, "portal") == 0;
+    const bool isUpdate = strcmp(activeNav, "update") == 0;
+    html += "<nav class='nav'>";
+    if (hasPwa) {
+      html += "<a href='/'>Web Remote</a>";
+      html += isPortal ? "<a class='cur' href='/portal'>WiFi Setup</a>"
+                       : "<a href='/portal'>WiFi Setup</a>";
+    } else {
+      html += isPortal ? "<a class='cur' href='/'>WiFi Setup</a>"
+                       : "<a href='/'>WiFi Setup</a>";
+    }
+    html += isUpdate ? "<a class='cur' href='/update'>OTA Update</a>"
+                     : "<a href='/update'>OTA Update</a>";
+    html += "</nav>";
   }
-  html +=
-    "<a href='/update'>OTA Update</a>"
-    "</nav>";
+  return html;
+}
+
+// ---------------------------------------------------------------------------
+// Portal: config page + captive portal probes + diagnostics
+// ---------------------------------------------------------------------------
+
+static String build_portal_html(bool hasPwa) {
+  String html = wifi_page_head("PocketHID — WiFi Setup", hasPwa, "portal");
   if (hasPwa) {
     html +=
       "<div class='card'>"
@@ -339,18 +368,8 @@ static String build_portal_html(bool hasPwa) {
 }
 
 static String build_token_saved_html(bool enabled, const char* portalBase) {
-  String html =
-    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>PocketHID — Token Updated</title>"
-    "<style>"
-    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
-    "max-width:440px;margin:0 auto;padding:24px 16px;line-height:1.45}"
-    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
-    ".m{color:#8b95a8;font-size:.9rem}"
-    "a.btn{display:block;margin-top:14px;padding:13px 16px;border-radius:10px;"
-    "background:#3b82f6;color:#fff;font-weight:600;text-align:center;text-decoration:none}"
-    "</style></head><body><div class='card'>";
+  String html = wifi_page_head("PocketHID — Token Updated", false, nullptr);
+  html += "<div class='card'>";
   if (enabled) {
     html +=
       "<h1 style='margin:0 0 8px;font-size:1.25rem'>Auth token enabled</h1>"
@@ -366,24 +385,20 @@ static String build_token_saved_html(bool enabled, const char* portalBase) {
   return html;
 }
 
-static const char SAVED_HTML[] =
-  "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-  "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-  "<title>PocketHID — Saved</title>"
-  "<style>"
-  "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
-  "max-width:440px;margin:0 auto;padding:24px 16px;line-height:1.45}"
-  ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
-  ".m{color:#8b95a8;font-size:.9rem}"
-  "a.btn{display:block;margin-top:14px;padding:13px 16px;border-radius:10px;"
-  "background:#3b82f6;color:#fff;font-weight:600;text-align:center;text-decoration:none}"
-  "</style></head><body>"
-  "<div class='card'>"
-  "<h1 style='margin:0 0 8px;font-size:1.25rem'>Credentials saved</h1>"
-  "<p class='m'>The device is rebooting and connecting to your WiFi network. "
-  "Once connected, open the Web Remote at <strong>http://pockethid.local/</strong>.</p>"
-  "<a class='btn' href='http://pockethid.local/'>Open http://pockethid.local/</a>"
-  "</div></body></html>";
+static String build_saved_html(bool hasPwa) {
+  String html = wifi_page_head("PocketHID — Saved", hasPwa, nullptr);
+  html +=
+    "<div class='card'>"
+    "<h1 style='margin:0 0 8px;font-size:1.25rem'>Credentials saved</h1>"
+    "<p class='m'>The device is rebooting and connecting to your WiFi network. ";
+  html += hasPwa
+    ? "Once connected, open the Web Remote at <strong>http://pockethid.local/</strong>.</p>"
+    : "Once connected, open <strong>http://pockethid.local/</strong>.</p>";
+  html +=
+    "<a class='btn' href='http://pockethid.local/'>Open http://pockethid.local/</a>"
+    "</div></body></html>";
+  return html;
+}
 
 void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
   const bool hasPwa = strcmp(portalBase, "/") != 0;
@@ -393,8 +408,8 @@ void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
     req->send(200, "text/html", build_portal_html(hasPwa));
   });
 
-  server.on("/save", HTTP_POST, [](AsyncWebServerRequest* req) {
-    const String token = extract_portal_token(req);
+  server.on("/save", HTTP_POST, [hasPwa](AsyncWebServerRequest* req) {
+    const String token = wifi_extract_http_token(req);
     if (!mk_token_valid(token.c_str())) {
       req->send(401, "text/plain", "invalid token");
       return;
@@ -411,12 +426,12 @@ void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
     }
     s_rebootAt = millis() + 1500;
     s_rebootPending.store(true, std::memory_order_release);
-    req->send(200, "text/html", SAVED_HTML);
+    req->send(200, "text/html", build_saved_html(hasPwa));
   });
 
   const String portalPath(portalBase);
   server.on("/save-token", HTTP_POST, [portalPath](AsyncWebServerRequest* req) {
-    const String currentToken = extract_portal_token(req);
+    const String currentToken = wifi_extract_http_token(req);
     if (!mk_token_valid(currentToken.c_str())) {
       req->send(401, "text/plain", "invalid token");
       return;

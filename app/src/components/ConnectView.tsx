@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import type { ConnStatus, DeviceLink } from '../protocol/connection';
 import {
-  defaultWsUrl,
   getEspHttpBase,
   isServedByEsp,
+  savedWsUrl,
   TOKEN_KEY,
   URL_KEY,
   type Transport,
@@ -32,7 +32,7 @@ export function ConnectView({
   statusDetail,
   onSwitchTransport,
 }: Props) {
-  const [url, setUrl] = useState(() => localStorage.getItem(URL_KEY) ?? defaultWsUrl());
+  const [url, setUrl] = useState(savedWsUrl);
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? '');
   const servedByEsp = isServedByEsp();
 
