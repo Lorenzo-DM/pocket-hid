@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import type { ConnStatus, DeviceLink } from '../protocol/connection';
 import {
   defaultWsUrl,
+  getEspHttpBase,
   isServedByEsp,
   TOKEN_KEY,
   URL_KEY,
@@ -38,6 +39,12 @@ export function ConnectView({
   const busy = status === 'connecting' || status === 'authing' || status === 'reconnecting';
   const bleBlocked = transport === 'ble' && !Capacitor.isNativePlatform() && !window.isSecureContext;
   const wsBlocked = transport === 'ws' && !Capacitor.isNativePlatform() && location.protocol === 'https:';
+  const espBase = servedByEsp
+    ? ''
+    : transport === 'ws' && !wsBlocked
+      ? getEspHttpBase(url)
+      : null;
+  const externalLinkProps = servedByEsp ? {} : { target: '_blank', rel: 'noopener noreferrer' };
 
   const doConnect = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -100,7 +107,15 @@ export function ConnectView({
 
         {transport === 'ws' && wsBlocked && (
           <div className="callout warn">
-            <strong>WiFi WebSocket is blocked on HTTPS pages.</strong> Use <strong>Bluetooth</strong> here, or open <code>http://pockethid.local/</code> (or the Android app) for WiFi.
+            <strong>WiFi WebSocket is blocked on HTTPS pages.</strong> Use <strong>Bluetooth</strong> here, or open{' '}
+            <a href="http://pockethid.local/" target="_blank" rel="noopener noreferrer">
+              http://pockethid.local/
+            </a>{' '}
+            (AP mode:{' '}
+            <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">
+              http://192.168.4.1/
+            </a>
+            ) or the Android app for WiFi.
           </div>
         )}
 
@@ -181,6 +196,20 @@ export function ConnectView({
           <p className="hint-sm">
             Connect your phone to the same WiFi as the ESP32 or to its <code>PocketHID</code> hotspot.
           </p>
+        )}
+
+        {espBase !== null && (
+          <div className="connect-tools">
+            <span className="connect-tools-label">ESP32 Pages</span>
+            <div className="esp-links">
+              <a className="btn-secondary sm" href={`${espBase}/portal`} {...externalLinkProps}>
+                WiFi Setup
+              </a>
+              <a className="btn-secondary sm" href={`${espBase}/update`} {...externalLinkProps}>
+                OTA Update
+              </a>
+            </div>
+          </div>
         )}
       </form>
     </div>

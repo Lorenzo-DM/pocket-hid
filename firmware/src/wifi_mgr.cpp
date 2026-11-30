@@ -5,10 +5,14 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <DNSServer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <atomic>
 #include "config.h"
+#include "ws_server.h"
 
 static const char* NS = "mkcfg";
+static SemaphoreHandle_t s_nvsMux = nullptr;
 static DNSServer s_dns;
 static bool s_dnsOn = false;
 static String s_staSsid;          // active SSID (NVS or compiled-in)
@@ -19,6 +23,12 @@ static bool s_mdnsStarted = false;
 static bool s_apResumePending = false;
 static uint32_t s_apResumeAt = 0;
 static uint32_t s_lastWifiAttempt = 0;
+
+// BOOT button hold-to-clear auth token (5 seconds)
+static constexpr uint32_t BOOT_RESET_HOLD_MS = 5000;
+static bool s_bootWasLow = false;
+static bool s_bootResetDone = false;
+static uint32_t s_bootLowSince = 0;
 
 // Atomic flags: written by WiFi event / async_tcp tasks, consumed by loopTask
 static std::atomic<bool> s_evtGotIp{false};
@@ -77,11 +87,25 @@ static void on_wifi_event(WiFiEvent_t ev, WiFiEventInfo_t) {
 }
 
 void wifi_begin() {
+  if (!s_nvsMux) {
+    s_nvsMux = xSemaphoreCreateMutex();
+  }
+  pinMode(MK_BOOT_BTN_PIN, INPUT_PULLUP);
+
   Preferences prefs;
   prefs.begin(NS, true);
   String ssid = prefs.getString("ssid", "");
   String pass = prefs.getString("pass", "");
+  const bool hasNvsToken = prefs.isKey("token");
+  String nvsToken = hasNvsToken ? prefs.getString("token", "") : "";
   prefs.end();
+
+  if (hasNvsToken) {
+    mk_token_set(nvsToken.c_str());
+    Serial.printf("[auth] token from NVS: %s\n", mk_token_enabled() ? "enabled" : "disabled");
+  } else {
+    Serial.printf("[auth] token from compiled config: %s\n", mk_token_enabled() ? "enabled" : "disabled");
+  }
 
   WiFi.mode(WIFI_AP_STA); // stay in AP_STA to toggle AP at runtime
   WiFi.setHostname(MK_HOSTNAME);
@@ -106,6 +130,9 @@ void wifi_begin() {
     Serial.println("[wifi] no STA credentials configured: AP portal only");
   }
 }
+
+// Forward declaration (used by BOOT reset in wifi_loop)
+static bool wifi_save_token(const String& token);
 
 void wifi_loop() {
   const uint32_t now = millis();
@@ -165,16 +192,58 @@ void wifi_loop() {
     delay(100);
     ESP.restart();
   }
+
+  // Physical BOOT button (GPIO 0): hold 5s to clear stored auth token
+  if (digitalRead(MK_BOOT_BTN_PIN) == LOW) {
+    if (!s_bootWasLow) {
+      s_bootWasLow = true;
+      s_bootResetDone = false;
+      s_bootLowSince = now;
+    } else if (!s_bootResetDone &&
+               static_cast<uint32_t>(now - s_bootLowSince) >= BOOT_RESET_HOLD_MS) {
+      s_bootResetDone = true;
+      if (mk_token_enabled()) {
+        if (wifi_save_token("")) {
+          Serial.println("[auth] BOOT button held 5s: auth token cleared");
+        } else {
+          Serial.println("[auth] BOOT button held 5s: failed to clear token in NVS");
+        }
+      }
+    }
+  } else {
+    s_bootWasLow = false;
+    s_bootResetDone = false;
+  }
 }
 
 static bool wifi_save_credentials(const String& ssid, const String& pass) {
   if (ssid.length() == 0 || ssid.length() > 32 || pass.length() > 63) return false;
+  if (!s_nvsMux || xSemaphoreTake(s_nvsMux, portMAX_DELAY) != pdTRUE) return false;
   Preferences prefs;
-  prefs.begin(NS, false);
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.end();
-  return true;
+  bool ok = prefs.begin(NS, false);
+  if (ok) {
+    ok = (prefs.putString("ssid", ssid) == ssid.length()) &&
+         (prefs.putString("pass", pass) == pass.length());
+    prefs.end();
+  }
+  xSemaphoreGive(s_nvsMux);
+  return ok;
+}
+
+static bool wifi_save_token(const String& token) {
+  if (token.length() > MK_TOKEN_MAX_LEN) return false;
+  if (!s_nvsMux || xSemaphoreTake(s_nvsMux, portMAX_DELAY) != pdTRUE) return false;
+  Preferences prefs;
+  bool ok = prefs.begin(NS, false);
+  if (ok) {
+    ok = (prefs.putString("token", token) == token.length());
+    prefs.end();
+  }
+  if (ok) {
+    ok = mk_token_set(token.c_str());
+  }
+  xSemaphoreGive(s_nvsMux);
+  return ok;
 }
 
 static String extract_portal_token(AsyncWebServerRequest* req) {
@@ -188,45 +257,140 @@ static String extract_portal_token(AsyncWebServerRequest* req) {
 // Portal: config page + captive portal probes + diagnostics
 // ---------------------------------------------------------------------------
 
-static String build_portal_html() {
+static String build_portal_html(bool hasPwa) {
   String html =
     "<!doctype html><html lang='en'><head>"
     "<meta charset='utf-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>PocketHID — WiFi Setup</title>"
     "<style>"
-    "body{font-family:system-ui,sans-serif;background:#101216;color:#e6e8ec;"
-    "max-width:420px;margin:0 auto;padding:24px}"
-    "input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;"
-    "border:1px solid #333a45;background:#1a1d23;color:#e6e8ec;font-size:1rem}"
-    "button{width:100%;padding:14px;margin-top:14px;border:none;border-radius:10px;"
-    "background:#4a90d9;color:#fff;font-size:1rem;font-weight:600}"
-    ".m{color:#8b909b;font-size:.85rem}"
+    "*{box-sizing:border-box}"
+    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+    "max-width:440px;margin:0 auto;padding:20px 16px 32px;line-height:1.4}"
+    "h1{margin:0 0 6px;font-size:1.35rem}"
+    ".nav{display:flex;gap:6px;margin-bottom:18px;padding:4px;border-radius:12px;"
+    "background:#141821;border:1px solid #232a39}"
+    ".nav a{flex:1;text-align:center;padding:9px 8px;border-radius:9px;"
+    "text-decoration:none;color:#8b95a8;font-size:.86rem;font-weight:600}"
+    ".nav a.cur{background:#1c2230;color:#eef1f7}"
+    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px;margin-bottom:14px}"
+    ".card h2{margin:0 0 6px;font-size:1.05rem}"
+    ".m{color:#8b95a8;font-size:.86rem;margin:0 0 12px}"
+    "label{display:block;font-size:.86rem;color:#8b95a8;margin:10px 0 6px}"
+    "input{width:100%;padding:12px;border-radius:10px;"
+    "border:1px solid #2e374a;background:#0b0d11;color:#eef1f7;font-size:1rem}"
+    "button,.btn{display:block;width:100%;padding:13px 16px;margin-top:14px;border:none;"
+    "border-radius:10px;background:#3b82f6;color:#fff;font-size:.95rem;font-weight:600;"
+    "text-align:center;text-decoration:none;cursor:pointer}"
     "</style></head><body>"
-    "<h1>PocketHID</h1>"
-    "<p class='m'>WiFi Setup: credentials are stored on the device (NVS).</p>"
-    "<form method='POST' action='/save'>"
-    "<p>SSID<br><input name='ssid' maxlength='32' autocomplete='off' required></p>"
-    "<p>Password<br><input name='pass' type='password' maxlength='63'></p>";
-  if (mk_token_enabled()) {
-    html += "<p>Token<br><input name='token' type='password' required></p>";
+    "<nav class='nav'>";
+  if (hasPwa) {
+    html += "<a href='/'>Web Remote</a>";
+    html += "<a class='cur' href='/portal'>WiFi Setup</a>";
+  } else {
+    html += "<a class='cur' href='/'>WiFi Setup</a>";
   }
-  html += "<button>Save and reboot</button></form></body></html>";
+  html +=
+    "<a href='/update'>OTA Update</a>"
+    "</nav>";
+  if (hasPwa) {
+    html +=
+      "<div class='card'>"
+      "<h2>Control via Access Point</h2>"
+      "<p class='m'>Use trackpad, keyboard, remote, and macros directly over this hotspot without configuring home WiFi.</p>"
+      "<a class='btn' href='/'>Open Web Remote</a>"
+      "</div>";
+  }
+  html +=
+    "<div class='card'>"
+    "<h1>WiFi Setup</h1>"
+    "<p class='m'>Connect PocketHID to your home WiFi. Credentials are stored on the device (NVS).</p>"
+    "<form method='POST' action='/save'>"
+    "<label>SSID</label><input name='ssid' maxlength='32' autocomplete='off' required>"
+    "<label>Password</label><input name='pass' type='password' maxlength='63'>";
+  if (mk_token_enabled()) {
+    html += "<label>Token</label><input name='token' type='password' required>";
+  }
+  html +=
+    "<button type='submit'>Save and reboot</button>"
+    "</form></div>"
+    "<div class='card'>"
+    "<h2>Security (Auth Token)</h2>";
+  if (mk_token_enabled()) {
+    html +=
+      "<p class='m'>Auth token is <strong>enabled</strong>. Enter the current token to change it, or leave New Token empty to disable.</p>"
+      "<form method='POST' action='/save-token'>"
+      "<label>Current token</label><input name='token' type='password' required>"
+      "<label>New token</label><input name='new_token' type='password' maxlength='64' placeholder='leave empty to disable'>"
+      "<button type='submit'>Update token</button>";
+  } else {
+    html +=
+      "<p class='m'>Auth token is <strong>disabled</strong>. Set a secret key to protect WebSocket, WiFi Setup, and OTA Update on shared networks.</p>"
+      "<form method='POST' action='/save-token'>"
+      "<label>New token</label><input name='new_token' type='password' maxlength='64' placeholder='enter secret key' required>"
+      "<button type='submit'>Enable token</button>";
+  }
+  html +=
+    "</form>"
+    "<p class='m' style='margin:12px 0 0;font-size:.8rem'>Forgot your token? Hold the ESP32 <strong>BOOT</strong> button for 5 seconds to clear it.</p>"
+    "</div>"
+    "</body></html>";
+  return html;
+}
+
+static String build_token_saved_html(bool enabled, const char* portalBase) {
+  String html =
+    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>PocketHID — Token Updated</title>"
+    "<style>"
+    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+    "max-width:440px;margin:0 auto;padding:24px 16px;line-height:1.45}"
+    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
+    ".m{color:#8b95a8;font-size:.9rem}"
+    "a.btn{display:block;margin-top:14px;padding:13px 16px;border-radius:10px;"
+    "background:#3b82f6;color:#fff;font-weight:600;text-align:center;text-decoration:none}"
+    "</style></head><body><div class='card'>";
+  if (enabled) {
+    html +=
+      "<h1 style='margin:0 0 8px;font-size:1.25rem'>Auth token enabled</h1>"
+      "<p class='m'>Your secret key has been saved in NVS and is active immediately for WebSocket, WiFi Setup, and OTA Update.</p>";
+  } else {
+    html +=
+      "<h1 style='margin:0 0 8px;font-size:1.25rem'>Auth token disabled</h1>"
+      "<p class='m'>Authentication has been disabled and cleared from NVS.</p>";
+  }
+  html += "<a class='btn' href='";
+  html += portalBase;
+  html += "'>Back to WiFi Setup</a></div></body></html>";
   return html;
 }
 
 static const char SAVED_HTML[] =
   "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
   "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-  "<title>PocketHID</title></head>"
-  "<body style='font-family:system-ui;padding:24px'>"
-  "<p>Credentials saved. The device will reboot shortly…</p>"
-  "</body></html>";
+  "<title>PocketHID — Saved</title>"
+  "<style>"
+  "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+  "max-width:440px;margin:0 auto;padding:24px 16px;line-height:1.45}"
+  ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
+  ".m{color:#8b95a8;font-size:.9rem}"
+  "a.btn{display:block;margin-top:14px;padding:13px 16px;border-radius:10px;"
+  "background:#3b82f6;color:#fff;font-weight:600;text-align:center;text-decoration:none}"
+  "</style></head><body>"
+  "<div class='card'>"
+  "<h1 style='margin:0 0 8px;font-size:1.25rem'>Credentials saved</h1>"
+  "<p class='m'>The device is rebooting and connecting to your WiFi network. "
+  "Once connected, open the Web Remote at <strong>http://pockethid.local/</strong>.</p>"
+  "<a class='btn' href='http://pockethid.local/'>Open http://pockethid.local/</a>"
+  "</div></body></html>";
 
 void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
+  const bool hasPwa = strcmp(portalBase, "/") != 0;
+
   // Configuration page ("/" without PWA, "/portal" when PWA is mounted)
-  server.on(portalBase, HTTP_GET, [](AsyncWebServerRequest* req) {
-    req->send(200, "text/html", build_portal_html());
+  server.on(portalBase, HTTP_GET, [hasPwa](AsyncWebServerRequest* req) {
+    req->send(200, "text/html", build_portal_html(hasPwa));
   });
 
   server.on("/save", HTTP_POST, [](AsyncWebServerRequest* req) {
@@ -248,6 +412,34 @@ void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
     s_rebootAt = millis() + 1500;
     s_rebootPending.store(true, std::memory_order_release);
     req->send(200, "text/html", SAVED_HTML);
+  });
+
+  const String portalPath(portalBase);
+  server.on("/save-token", HTTP_POST, [portalPath](AsyncWebServerRequest* req) {
+    const String currentToken = extract_portal_token(req);
+    if (!mk_token_valid(currentToken.c_str())) {
+      req->send(401, "text/plain", "invalid token");
+      return;
+    }
+    if (!req->hasParam("new_token", true)) {
+      req->send(400, "text/plain", "missing new_token");
+      return;
+    }
+    String newToken = req->getParam("new_token", true)->value();
+    if (newToken.length() > MK_TOKEN_MAX_LEN) {
+      req->send(400, "text/plain", "token too long (max 64 chars)");
+      return;
+    }
+    if (!wifi_save_token(newToken)) {
+      req->send(500, "text/plain", "failed to save token");
+      return;
+    }
+    const bool enabled = newToken.length() > 0;
+    if (enabled) {
+      ws_server_disconnect_all();
+    }
+    Serial.printf("[auth] token updated via portal: %s\n", enabled ? "enabled" : "disabled");
+    req->send(200, "text/html", build_token_saved_html(enabled, portalPath.c_str()));
   });
 
   // Quick diagnostics (serialized via ArduinoJson: safe with special SSIDs)

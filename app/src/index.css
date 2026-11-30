@@ -212,6 +212,12 @@ button.link {
   text-align: left;
 }
 .callout strong { color: var(--text); }
+.callout a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .callout.warn {
   background: rgba(245, 158, 11, 0.11);
   border-color: rgba(245, 158, 11, 0.35);
@@ -342,6 +348,22 @@ button.link {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.connect-tools {
+  padding-top: 12px;
+  border-top: 1px solid #232a39;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connect-tools-label {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 /* --- Status Bar --- */

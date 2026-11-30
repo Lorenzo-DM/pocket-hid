@@ -9,3 +9,4 @@
 
 void ws_server_begin(uint16_t port);
 void ws_server_loop();
+void ws_server_disconnect_all();

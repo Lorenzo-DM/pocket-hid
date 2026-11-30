@@ -222,6 +222,39 @@ static void test_token_validation() {
     EXPECT_TRUE(mk_token_valid("anything"));
     EXPECT_TRUE(mk_token_valid(nullptr));
   }
+
+  // Runtime token updates (NVS / portal)
+  EXPECT_TRUE(mk_token_set("my-secret-123"));
+  EXPECT_TRUE(mk_token_enabled());
+  EXPECT_TRUE(mk_token_valid("my-secret-123"));
+  EXPECT_FALSE(mk_token_valid("my-secret-124"));
+  EXPECT_FALSE(mk_token_valid(""));
+  EXPECT_FALSE(mk_token_valid(nullptr));
+
+  // Clearing token disables auth (empty string and nullptr)
+  EXPECT_TRUE(mk_token_set(""));
+  EXPECT_FALSE(mk_token_enabled());
+  EXPECT_TRUE(mk_token_valid(""));
+  EXPECT_TRUE(mk_token_valid("anything"));
+
+  EXPECT_TRUE(mk_token_set("temp-secret"));
+  EXPECT_TRUE(mk_token_enabled());
+  EXPECT_TRUE(mk_token_set(nullptr));
+  EXPECT_FALSE(mk_token_enabled());
+
+  // Exact max length (MK_TOKEN_MAX_LEN = 64) succeeds
+  const char* maxLen = "0123456789012345678901234567890123456789012345678901234567890123"; // 64 chars
+  EXPECT_TRUE(mk_token_set(maxLen));
+  EXPECT_TRUE(mk_token_enabled());
+  EXPECT_TRUE(mk_token_valid(maxLen));
+
+  // Overly long token (> MK_TOKEN_MAX_LEN) rejected without clobbering current token
+  const char* tooLong = "01234567890123456789012345678901234567890123456789012345678901234"; // 65 chars
+  EXPECT_FALSE(mk_token_set(tooLong));
+  EXPECT_TRUE(mk_token_valid(maxLen));
+
+  // Restore compiled-in default
+  EXPECT_TRUE(mk_token_set(MK_TOKEN));
 }
 
 int main() {

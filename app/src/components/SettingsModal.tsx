@@ -1,6 +1,12 @@
 import { useEffect, useRef } from 'react';
 import type { DeviceInfo } from '../protocol/messages';
-import { isServedByEsp, type Transport } from '../hooks/useConnection';
+import {
+  defaultWsUrl,
+  getEspHttpBase,
+  isServedByEsp,
+  URL_KEY,
+  type Transport,
+} from '../hooks/useConnection';
 import type { Prefs } from '../hooks/usePrefs';
 import { IconClose, IconPower } from './Icons';
 
@@ -34,7 +40,13 @@ export function SettingsModal({
     else if (!open && el.open) el.close();
   }, [open]);
 
-  const showEspLinks = transport === 'ws' && isServedByEsp();
+  const servedByEsp = isServedByEsp();
+  const espBase = servedByEsp
+    ? ''
+    : transport === 'ws'
+      ? getEspHttpBase(localStorage.getItem(URL_KEY) ?? defaultWsUrl())
+      : null;
+  const externalLinkProps = servedByEsp ? {} : { target: '_blank', rel: 'noopener noreferrer' };
 
   return (
     <dialog
@@ -203,14 +215,14 @@ export function SettingsModal({
             </label>
           </section>
 
-          {showEspLinks && (
+          {espBase !== null && (
             <section className="settings-group">
               <h3>ESP32 Tools</h3>
               <div className="esp-links">
-                <a className="btn-secondary" href="/portal">
+                <a className="btn-secondary" href={`${espBase}/portal`} {...externalLinkProps}>
                   WiFi Setup
                 </a>
-                <a className="btn-secondary" href="/update">
+                <a className="btn-secondary" href={`${espBase}/update`} {...externalLinkProps}>
                   OTA Update
                 </a>
               </div>
