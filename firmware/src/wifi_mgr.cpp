@@ -20,6 +20,12 @@ static bool s_apResumePending = false;
 static uint32_t s_apResumeAt = 0;
 static uint32_t s_lastWifiAttempt = 0;
 
+// BOOT button hold-to-clear auth token (5 seconds)
+static constexpr uint32_t BOOT_RESET_HOLD_MS = 5000;
+static bool s_bootWasLow = false;
+static bool s_bootResetDone = false;
+static uint32_t s_bootLowSince = 0;
+
 // Atomic flags: written by WiFi event / async_tcp tasks, consumed by loopTask
 static std::atomic<bool> s_evtGotIp{false};
 static std::atomic<bool> s_evtDisconnected{false};
@@ -77,11 +83,22 @@ static void on_wifi_event(WiFiEvent_t ev, WiFiEventInfo_t) {
 }
 
 void wifi_begin() {
+  pinMode(MK_BOOT_BTN_PIN, INPUT_PULLUP);
+
   Preferences prefs;
   prefs.begin(NS, true);
   String ssid = prefs.getString("ssid", "");
   String pass = prefs.getString("pass", "");
+  const bool hasNvsToken = prefs.isKey("token");
+  String nvsToken = hasNvsToken ? prefs.getString("token", "") : "";
   prefs.end();
+
+  if (hasNvsToken) {
+    mk_token_set(nvsToken.c_str());
+    Serial.printf("[auth] token from NVS: %s\n", mk_token_enabled() ? "enabled" : "disabled");
+  } else {
+    Serial.printf("[auth] token from compiled config: %s\n", mk_token_enabled() ? "enabled" : "disabled");
+  }
 
   WiFi.mode(WIFI_AP_STA); // stay in AP_STA to toggle AP at runtime
   WiFi.setHostname(MK_HOSTNAME);
@@ -106,6 +123,9 @@ void wifi_begin() {
     Serial.println("[wifi] no STA credentials configured: AP portal only");
   }
 }
+
+// Forward declaration (used by BOOT reset in wifi_loop)
+static bool wifi_save_token(const String& token);
 
 void wifi_loop() {
   const uint32_t now = millis();
@@ -165,6 +185,23 @@ void wifi_loop() {
     delay(100);
     ESP.restart();
   }
+
+  // Physical BOOT button (GPIO 0): hold 5s to clear stored auth token
+  if (digitalRead(MK_BOOT_BTN_PIN) == LOW) {
+    if (!s_bootWasLow) {
+      s_bootWasLow = true;
+      s_bootResetDone = false;
+      s_bootLowSince = now;
+    } else if (!s_bootResetDone &&
+               static_cast<uint32_t>(now - s_bootLowSince) >= BOOT_RESET_HOLD_MS) {
+      s_bootResetDone = true;
+      wifi_save_token("");
+      Serial.println("[auth] BOOT button held 5s: auth token cleared");
+    }
+  } else {
+    s_bootWasLow = false;
+    s_bootResetDone = false;
+  }
 }
 
 static bool wifi_save_credentials(const String& ssid, const String& pass) {
@@ -175,6 +212,15 @@ static bool wifi_save_credentials(const String& ssid, const String& pass) {
   prefs.putString("pass", pass);
   prefs.end();
   return true;
+}
+
+static bool wifi_save_token(const String& token) {
+  if (token.length() > MK_TOKEN_MAX_LEN) return false;
+  Preferences prefs;
+  prefs.begin(NS, false);
+  prefs.putString("token", token);
+  prefs.end();
+  return mk_token_set(token.c_str());
 }
 
 static String extract_portal_token(AsyncWebServerRequest* req) {
@@ -246,7 +292,55 @@ static String build_portal_html(bool hasPwa) {
   html +=
     "<button type='submit'>Save and reboot</button>"
     "</form></div>"
+    "<div class='card'>"
+    "<h2>Security (Auth Token)</h2>";
+  if (mk_token_enabled()) {
+    html +=
+      "<p class='m'>Auth token is <strong>enabled</strong>. Enter the current token to change it, or leave New Token empty to disable.</p>"
+      "<form method='POST' action='/save-token'>"
+      "<label>Current token</label><input name='token' type='password' required>"
+      "<label>New token</label><input name='new_token' type='password' maxlength='64' placeholder='leave empty to disable'>"
+      "<button type='submit'>Update token</button>";
+  } else {
+    html +=
+      "<p class='m'>Auth token is <strong>disabled</strong>. Set a secret key to protect WebSocket, WiFi Setup, and OTA Update on shared networks.</p>"
+      "<form method='POST' action='/save-token'>"
+      "<label>New token</label><input name='new_token' type='password' maxlength='64' placeholder='enter secret key' required>"
+      "<button type='submit'>Enable token</button>";
+  }
+  html +=
+    "</form>"
+    "<p class='m' style='margin:12px 0 0;font-size:.8rem'>Forgot your token? Hold the ESP32 <strong>BOOT</strong> button for 5 seconds to clear it.</p>"
+    "</div>"
     "</body></html>";
+  return html;
+}
+
+static String build_token_saved_html(bool enabled, const char* portalBase) {
+  String html =
+    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>PocketHID — Token Updated</title>"
+    "<style>"
+    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b0d11;color:#eef1f7;"
+    "max-width:440px;margin:0 auto;padding:24px 16px;line-height:1.45}"
+    ".card{background:#141821;border:1px solid #232a39;border-radius:16px;padding:18px}"
+    ".m{color:#8b95a8;font-size:.9rem}"
+    "a.btn{display:block;margin-top:14px;padding:13px 16px;border-radius:10px;"
+    "background:#3b82f6;color:#fff;font-weight:600;text-align:center;text-decoration:none}"
+    "</style></head><body><div class='card'>";
+  if (enabled) {
+    html +=
+      "<h1 style='margin:0 0 8px;font-size:1.25rem'>Auth token enabled</h1>"
+      "<p class='m'>Your secret key has been saved in NVS and is active immediately for WebSocket, WiFi Setup, and OTA Update.</p>";
+  } else {
+    html +=
+      "<h1 style='margin:0 0 8px;font-size:1.25rem'>Auth token disabled</h1>"
+      "<p class='m'>Authentication has been disabled and cleared from NVS.</p>";
+  }
+  html += "<a class='btn' href='";
+  html += portalBase;
+  html += "'>Back to WiFi Setup</a></div></body></html>";
   return html;
 }
 
@@ -296,6 +390,22 @@ void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
     s_rebootAt = millis() + 1500;
     s_rebootPending.store(true, std::memory_order_release);
     req->send(200, "text/html", SAVED_HTML);
+  });
+
+  const String portalPath(portalBase);
+  server.on("/save-token", HTTP_POST, [portalPath](AsyncWebServerRequest* req) {
+    const String currentToken = extract_portal_token(req);
+    if (!mk_token_valid(currentToken.c_str())) {
+      req->send(401, "text/plain", "invalid token");
+      return;
+    }
+    String newToken = req->hasParam("new_token", true) ? req->getParam("new_token", true)->value() : "";
+    if (!wifi_save_token(newToken)) {
+      req->send(400, "text/plain", "token too long (max 64 chars)");
+      return;
+    }
+    Serial.printf("[auth] token updated via portal: %s\n", mk_token_enabled() ? "enabled" : "disabled");
+    req->send(200, "text/html", build_token_saved_html(mk_token_enabled(), portalPath.c_str()));
   });
 
   // Quick diagnostics (serialized via ArduinoJson: safe with special SSIDs)

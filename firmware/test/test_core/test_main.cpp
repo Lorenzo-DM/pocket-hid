@@ -222,6 +222,27 @@ static void test_token_validation() {
     EXPECT_TRUE(mk_token_valid("anything"));
     EXPECT_TRUE(mk_token_valid(nullptr));
   }
+
+  // Runtime token updates (NVS / portal)
+  EXPECT_TRUE(mk_token_set("my-secret-123"));
+  EXPECT_TRUE(mk_token_enabled());
+  EXPECT_TRUE(mk_token_valid("my-secret-123"));
+  EXPECT_FALSE(mk_token_valid("my-secret-124"));
+  EXPECT_FALSE(mk_token_valid(""));
+  EXPECT_FALSE(mk_token_valid(nullptr));
+
+  // Clearing token disables auth
+  EXPECT_TRUE(mk_token_set(""));
+  EXPECT_FALSE(mk_token_enabled());
+  EXPECT_TRUE(mk_token_valid(""));
+  EXPECT_TRUE(mk_token_valid("anything"));
+
+  // Overly long token (> MK_TOKEN_MAX_LEN) rejected
+  const char* tooLong = "01234567890123456789012345678901234567890123456789012345678901234"; // 65 chars
+  EXPECT_FALSE(mk_token_set(tooLong));
+
+  // Restore compiled-in default
+  EXPECT_TRUE(mk_token_set(MK_TOKEN));
 }
 
 int main() {
