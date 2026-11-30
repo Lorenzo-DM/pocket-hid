@@ -38,6 +38,7 @@ static std::atomic<bool> s_otaUploadReceived{false};
 static std::atomic<bool> s_otaOk{false};
 static std::atomic<bool> s_otaRebootPending{false};
 static uint32_t s_otaRebootAt = 0;
+static std::atomic<bool> s_disconnectAllPending{false};
 
 // ---------------------------------------------------------------------------
 // JSON / send / HTTP token helpers
@@ -466,7 +467,16 @@ void ws_server_begin(uint16_t port) {
   server.begin();
 }
 
+void ws_server_disconnect_all() {
+  s_disconnectAllPending.store(true, std::memory_order_release);
+}
+
 void ws_server_loop() {
+  if (s_disconnectAllPending.exchange(false, std::memory_order_acq_rel)) {
+    Serial.println("[ws] closing all clients (auth token changed)");
+    s_ws.closeAll();
+  }
+
   // Close unauthenticated clients past the hello timeout (5 s)
   uint32_t timedOut[WS_MAX_CLIENTS];
   size_t timedOutCount = 0;

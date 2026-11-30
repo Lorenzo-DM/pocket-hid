@@ -5,10 +5,14 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <DNSServer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <atomic>
 #include "config.h"
+#include "ws_server.h"
 
 static const char* NS = "mkcfg";
+static SemaphoreHandle_t s_nvsMux = nullptr;
 static DNSServer s_dns;
 static bool s_dnsOn = false;
 static String s_staSsid;          // active SSID (NVS or compiled-in)
@@ -83,6 +87,9 @@ static void on_wifi_event(WiFiEvent_t ev, WiFiEventInfo_t) {
 }
 
 void wifi_begin() {
+  if (!s_nvsMux) {
+    s_nvsMux = xSemaphoreCreateMutex();
+  }
   pinMode(MK_BOOT_BTN_PIN, INPUT_PULLUP);
 
   Preferences prefs;
@@ -195,8 +202,13 @@ void wifi_loop() {
     } else if (!s_bootResetDone &&
                static_cast<uint32_t>(now - s_bootLowSince) >= BOOT_RESET_HOLD_MS) {
       s_bootResetDone = true;
-      wifi_save_token("");
-      Serial.println("[auth] BOOT button held 5s: auth token cleared");
+      if (mk_token_enabled()) {
+        if (wifi_save_token("")) {
+          Serial.println("[auth] BOOT button held 5s: auth token cleared");
+        } else {
+          Serial.println("[auth] BOOT button held 5s: failed to clear token in NVS");
+        }
+      }
     }
   } else {
     s_bootWasLow = false;
@@ -206,21 +218,32 @@ void wifi_loop() {
 
 static bool wifi_save_credentials(const String& ssid, const String& pass) {
   if (ssid.length() == 0 || ssid.length() > 32 || pass.length() > 63) return false;
+  if (!s_nvsMux || xSemaphoreTake(s_nvsMux, portMAX_DELAY) != pdTRUE) return false;
   Preferences prefs;
-  prefs.begin(NS, false);
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.end();
-  return true;
+  bool ok = prefs.begin(NS, false);
+  if (ok) {
+    ok = (prefs.putString("ssid", ssid) == ssid.length()) &&
+         (prefs.putString("pass", pass) == pass.length());
+    prefs.end();
+  }
+  xSemaphoreGive(s_nvsMux);
+  return ok;
 }
 
 static bool wifi_save_token(const String& token) {
   if (token.length() > MK_TOKEN_MAX_LEN) return false;
+  if (!s_nvsMux || xSemaphoreTake(s_nvsMux, portMAX_DELAY) != pdTRUE) return false;
   Preferences prefs;
-  prefs.begin(NS, false);
-  prefs.putString("token", token);
-  prefs.end();
-  return mk_token_set(token.c_str());
+  bool ok = prefs.begin(NS, false);
+  if (ok) {
+    ok = (prefs.putString("token", token) == token.length());
+    prefs.end();
+  }
+  if (ok) {
+    ok = mk_token_set(token.c_str());
+  }
+  xSemaphoreGive(s_nvsMux);
+  return ok;
 }
 
 static String extract_portal_token(AsyncWebServerRequest* req) {
@@ -259,7 +282,6 @@ static String build_portal_html(bool hasPwa) {
     "button,.btn{display:block;width:100%;padding:13px 16px;margin-top:14px;border:none;"
     "border-radius:10px;background:#3b82f6;color:#fff;font-size:.95rem;font-weight:600;"
     "text-align:center;text-decoration:none;cursor:pointer}"
-    ".btn.sec{background:#202736;border:1px solid #2e374a;color:#eef1f7;margin-top:10px}"
     "</style></head><body>"
     "<nav class='nav'>";
   if (hasPwa) {
@@ -399,13 +421,25 @@ void wifi_portal_routes(AsyncWebServer& server, const char* portalBase) {
       req->send(401, "text/plain", "invalid token");
       return;
     }
-    String newToken = req->hasParam("new_token", true) ? req->getParam("new_token", true)->value() : "";
-    if (!wifi_save_token(newToken)) {
+    if (!req->hasParam("new_token", true)) {
+      req->send(400, "text/plain", "missing new_token");
+      return;
+    }
+    String newToken = req->getParam("new_token", true)->value();
+    if (newToken.length() > MK_TOKEN_MAX_LEN) {
       req->send(400, "text/plain", "token too long (max 64 chars)");
       return;
     }
-    Serial.printf("[auth] token updated via portal: %s\n", mk_token_enabled() ? "enabled" : "disabled");
-    req->send(200, "text/html", build_token_saved_html(mk_token_enabled(), portalPath.c_str()));
+    if (!wifi_save_token(newToken)) {
+      req->send(500, "text/plain", "failed to save token");
+      return;
+    }
+    const bool enabled = newToken.length() > 0;
+    if (enabled) {
+      ws_server_disconnect_all();
+    }
+    Serial.printf("[auth] token updated via portal: %s\n", enabled ? "enabled" : "disabled");
+    req->send(200, "text/html", build_token_saved_html(enabled, portalPath.c_str()));
   });
 
   // Quick diagnostics (serialized via ArduinoJson: safe with special SSIDs)

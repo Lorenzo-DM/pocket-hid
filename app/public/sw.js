@@ -25,7 +25,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
 
   // Never intercept or cache ESP32 firmware routes (/portal, /update, diagnostics, WS)
-  if (/^\/(portal|update|status|wifi-info|save|ws)(\/|$)/.test(url.pathname)) {
+  if (/^\/(portal|update|status|wifi-info|save|save-token|ws)(\/|$)/.test(url.pathname)) {
     return;
   }
 
@@ -33,8 +33,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('./index.html', copy));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put('./index.html', copy));
+          }
           return res;
         })
         .catch(() => caches.match('./index.html'))
