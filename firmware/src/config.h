@@ -11,7 +11,9 @@
 #include "config_local.h"
 #endif
 
+#ifndef MK_FW_VERSION
 #define MK_FW_VERSION "0.3.1"
+#endif
 #define MK_HOSTNAME   "pockethid"
 #define MK_MDNS_NAME  "pockethid"
 #define MK_WS_PORT    80

@@ -30,8 +30,25 @@ if [ "$missing" = 1 ]; then
   exit 1
 fi
 
-VERSION=$(grep -o 'MK_FW_VERSION "[^"]*"' "$FW_DIR/src/config.h" | cut -d'"' -f2)
-[ -n "$VERSION" ] || { echo "MK_FW_VERSION not found in config.h" >&2; exit 1; }
+resolve_version() {
+  if [ -n "${MK_FW_VERSION:-}" ]; then
+    echo "${MK_FW_VERSION#v}"
+    return
+  fi
+  local tag=""
+  tag=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)
+  if [ -z "$tag" ]; then
+    tag=$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || true)
+  fi
+  if [ -n "$tag" ]; then
+    echo "${tag#v}"
+    return
+  fi
+  grep -o 'MK_FW_VERSION "[^"]*"' "$FW_DIR/src/config.h" | cut -d'"' -f2 || true
+}
+
+VERSION="$(resolve_version)"
+[ -n "$VERSION" ] || { echo "Unable to resolve firmware version" >&2; exit 1; }
 
 cp "$BUILD/firmware.bin"   "$OUT/firmware.bin"
 cp "$BUILD/bootloader.bin" "$OUT/bootloader.bin"
